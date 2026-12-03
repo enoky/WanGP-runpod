@@ -146,7 +146,7 @@ class ImageFolderBatchPlugin(WAN2GPPlugin):
                 if reason:
                     raise gr.Error(f"The results cannot be uploaded: {reason}. Fix this, or untick the upload.")
             if batch_status.headless.other_active_run(self.work_dir):
-                raise gr.Error("Another headless run (Queue Runner) is still going. Stop it first, or wait for it to finish.")
+                raise gr.Error("Another headless run (Queue Runner or Chained Queue Runner) is still going. Stop it first, or wait for it to finish.")
             if any_GPU_process_running(state, PlugIn_Id):
                 raise gr.Error("WanGP is generating right now. Wait for its queue to finish (or abort it), then press Start again.")
 
