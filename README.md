@@ -173,9 +173,47 @@ over. Only one headless run (queue or image batch) can be active at a time.
 The queue copy, progress and full log are in `/workspace/WanGP/queue_runner/`
 (`tail -n 40 /workspace/WanGP/queue_runner/batch.log`).
 
+## Chained Queue Runner plugin
+
+**Chained Queue Runner** runs a storyboard bundle (the `_storyboard.zip` that SRT2VID's Export tab writes)
+from start to finish. It first makes one reference image per recurring character and location, then every
+clip with a reference-to-video model (MiniMax H3 Ref2VA by default), each clip given the images of who and
+where is in it. That keeps characters and places looking the same from one clip to the next.
+
+1. Open **Chained Queue Runner** and upload the storyboard, or type its path on the pod.
+2. Choose what happens "When everything is finished", and whether to upload the results to Google Drive.
+3. Press **Check** to see what each stage still has to make, then **Start / Continue**.
+
+Like the Queue Runner, it runs in a separate WanGP process on the pod, so the browser can be closed. The
+models of both stages have to be downloaded by WanGP the first time they are used.
+
+**Checking the reference images.** If the storyboard asks to pause after the references (an option on
+SRT2VID's Export tab), the run stops once they are made. It keeps the pod running and uploads nothing.
+They appear under *Reference images*, named by key (`char_C1`, `loc_L2`...). To change one, either:
+- type its key under "Make these again" and press the button, or
+- give its key and upload your own image under "Replace the image of this key".
+
+Then press **Start / Continue**: any reference set aside is made again (and the run pauses once more so you
+can check it), otherwise it goes on to the clips. Replaced images are kept in a `replaced` folder, never deleted.
+"Do not pause after the reference images" under Options runs straight through.
+
+**Where results go.** Into a folder named after the storyboard file inside the output folder, with one
+subfolder per stage: `outputs/my_video_storyboard/references/char_C1_seed123.png`,
+`.../video/clip0001_seed456.mp4`. Clip numbers match the `queue_id` column of the bundle's `manifest.csv`,
+for editing. The Google Drive upload goes into a folder of the same name under the destination.
+
+**Resuming.** What is done is what is on disk: after an interruption or a pod restart, press **Start /
+Continue** again, with the same file or none, and it makes only what is missing. A reference that failed is
+tried again; the clips that need it are skipped (and listed in the report) until it exists. Images supplied
+in the zip as `references/<key>.png` are used in place of generating those references.
+
+The bundle copy, run file, progress and log are in `/workspace/WanGP/chained_queue_runner/`
+(`tail -n 40 /workspace/WanGP/chained_queue_runner/batch.log`). Only one headless run (queue, chained queue
+or image batch) can be active at a time.
+
 ## Uploading results to Google Drive
 
-Both plugins (Queue Runner and Image Folder Batch) can copy the output folder to Google Drive,
+All three plugins (Queue Runner, Chained Queue Runner and Image Folder Batch) can copy the output folder to Google Drive,
 either when the run is finished (before any pod shutdown) or at once with **Upload now**. It uses [rclone](https://rclone.org),
 which has to be connected to your Google account once:
 

@@ -1,0 +1,14 @@
+{
+  "name": "Chained Queue Runner",
+  "author": "enoky",
+  "version": "1.0.0",
+  "description": "Runs a storyboard bundle's stages (reference images, then clips) one after the other without the browser, and can shut the RunPod pod down when it is finished.",
+  "type": "app",
+  "date": "2026-12-03",
+  "wan2gp_version": "19.29",
+  "info_card": {
+    "tagline": "Reference Images, Then Every Clip",
+    "description": "Give a storyboard from SRT2VID: it makes one reference image per recurring character and location, then every clip with a reference-to-video model given those images, all on the server without the browser.",
+    "details": "Can pause after the references so you can check or replace them. Results are remembered, so an interrupted run continues where it stopped."
+  }
+}

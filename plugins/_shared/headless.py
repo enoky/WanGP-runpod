@@ -83,6 +83,13 @@ def other_active_run(work_dir):
 
 def launch(work_dir, queue_file, output_dir, shutdown, delay, wangp_argv, python=sys.executable, upload_to="", upload_each=False):
     """Starts the detached runner on queue_file (already written in work_dir). Returns its Popen object."""
+    work = [python, "wgp.py", "--process", queue_file, "--output-dir", output_dir, *headless_args(wangp_argv, own_rss_gb())]
+    return launch_command(work_dir, work, output_dir, shutdown, delay, python=python, upload_to=upload_to, upload_each=upload_each)
+
+
+def launch_command(work_dir, work, output_dir, shutdown, delay, python=sys.executable, upload_to="", upload_each=False):
+    """Starts the detached runner on any command `work` (a list). output_dir is created, and it is what gets uploaded.
+    Returns the runner's Popen object."""
     os.makedirs(output_dir, exist_ok=True)
     with open(os.path.join(work_dir, batch_runner.LOG_FILE), "wb"):
         pass  # a new log for each run
@@ -93,8 +100,7 @@ def launch(work_dir, queue_file, output_dir, shutdown, delay, wangp_argv, python
     upload = ["--upload-source", output_dir, "--upload-to", upload_to] if upload_to else []
     if upload and upload_each:
         upload.append("--upload-each")
-    command = [python, RUNNER, "--dir", work_dir, *upload, "--shutdown", shutdown, "--delay", str(delay), "--",
-               python, "wgp.py", "--process", queue_file, "--output-dir", output_dir, *headless_args(wangp_argv, own_rss_gb())]
+    command = [python, RUNNER, "--dir", work_dir, *upload, "--shutdown", shutdown, "--delay", str(delay), "--", *work]
     # Its own session: it survives the browser, and the web server if that goes away.
     process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     # From here on only the runner writes the status file: two writers could undo each other's changes.

@@ -171,7 +171,7 @@ class QueueRunnerPlugin(WAN2GPPlugin):
             if headless.is_active(self.work_dir):
                 raise gr.Error("A queue is already running. Stop it first, or wait for it to finish.")
             if headless.other_active_run(self.work_dir):
-                raise gr.Error("Another headless run (Image Folder Batch) is still going. Stop it first, or wait for it to finish.")
+                raise gr.Error("Another headless run (Image Folder Batch or Chained Queue Runner) is still going. Stop it first, or wait for it to finish.")
             try:
                 source, tasks, fingerprint, done, numbers = self._plan(upload, path, skip_done, limit)
             except QueueError as error:
