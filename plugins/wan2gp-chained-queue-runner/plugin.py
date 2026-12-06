@@ -44,7 +44,11 @@ none) and it continues with what is missing. If the storyboard asks to pause aft
 check them under *Reference images*, regenerate or replace any you do not like, then press **Start** to make the clips.
 
 When each first frame is drawn from the previous frame of its scene, the frames are made in waves (the first frame of every
-scene, then the second...), and setting a frame aside also sets aside the later frames drawn from it, unless you untick that."""
+scene, then the second...), and setting a frame aside also sets aside the later frames drawn from it, unless you untick that.
+
+**Checking images.** Reference images and first frames have a gallery each. Click an image to see what it was asked to show
+(its clip's narration, its pictures and its prompt) and to add it to the list to make again: click several, then press
+**Set aside for regeneration** once. Click it again to take it off the list."""
 
 
 class ChainedQueueRunnerPlugin(WAN2GPPlugin):
@@ -130,14 +134,14 @@ class ChainedQueueRunnerPlugin(WAN2GPPlugin):
             return None, run
 
     def _report(self):
-        """Returns (text, gallery items, active)."""
+        """Returns (text, galleries, active): galleries as _galleries gives them."""
         data, run = self._current()
         status = batch_runner.read_status(self.work_dir)
         if not data or not status:
             text = ["No storyboard has been run yet."]
             if self._stored_source():
                 text[0] += " A storyboard from an earlier session is still here: press Start to use it."
-            return "\n".join([*text, *drive_upload.manual_upload_lines(self.work_dir)]), [], False
+            return "\n".join([*text, *drive_upload.manual_upload_lines(self.work_dir)]), self._galleries(None, None), False
         root = run["output_root"]
         chain = self._read_json("chain.json")
         active = headless.is_active(self.work_dir)
@@ -157,7 +161,8 @@ class ChainedQueueRunnerPlugin(WAN2GPPlugin):
         elif phase == "stopped":
             head = f"STOPPED: {progress}."
         elif phase == "done" and pause_at and not chain.get("stopped"):
-            head = (f"PAUSED after the {pause_at}: {progress}. Check them under Reference images below, regenerate or replace any "
+            where = "First frames" if pause_at in self._frame_stages(data) else "Reference images"
+            head = (f"PAUSED after the {pause_at}: {progress}. Check them under {where} below, set aside or replace any "
                     "you do not like, then press Start to continue.")
         elif phase == "done":
             head = f"FINISHED: {progress}."
@@ -182,18 +187,66 @@ class ChainedQueueRunnerPlugin(WAN2GPPlugin):
             text.append("Press Start again to continue with what is missing.")
         text += drive_upload.manual_upload_lines(self.work_dir)
         text += ["", "Latest log lines:"] + [f"  {row}" for row in headless.log_tail(self.work_dir)]
-        return "\n".join(text), self._gallery(data, root), active
+        return "\n".join(text), self._galleries(data, root), active
 
-    def _gallery(self, data, root):
-        """(image path, caption) of every image result, i.e. the reference images."""
-        items = []
+    @staticmethod
+    def _frame_stages(data):
+        """Names of the stages whose results start or end a later task (the first frames), not references."""
+        starts = {item[1:] for stage in data["stages"] for task in stage["tasks"]
+                  for name in ("image_start", "image_end") for item in storyboard._values(task["params"].get(name))
+                  if isinstance(item, str) and item.startswith("@")}
+        return {stage["name"] for stage in data["stages"] if any(task["key"] in starts for task in stage["tasks"])}
+
+    @staticmethod
+    def _caption(task):
+        narration = " ".join(str(task.get("narration") or "").split())
+        if narration:
+            short = narration if len(narration) <= 90 else narration[:87].rsplit(" ", 1)[0] + "..."
+            return f"{task['key']}: \u201c{short}\u201d"
+        return f"{task['key']} - {task.get('label', '')}".rstrip(" -")
+
+    def _galleries(self, data, root):
+        """{"references": [(path, caption, key)], "frames": [...]}: every image result, in stage order, the first frames apart."""
+        groups = {"references": [], "frames": []}
+        if not data:
+            return groups
+        frame_stages = self._frame_stages(data)
         for stage in data["stages"]:
             folder = storyboard.stage_dir(root, stage["name"])
+            group = groups["frames" if stage["name"] in frame_stages else "references"]
             for task in stage["tasks"]:
                 path = storyboard.find_result(task["key"], folder)
                 if path and os.path.splitext(path)[1].lower() in storyboard.IMAGE_EXTENSIONS:
-                    items.append((path, f"{task['key']} - {task.get('label', '')}".rstrip(" -")))
-        return items
+                    group.append((path, self._caption(task), task["key"]))
+        return groups
+
+    @staticmethod
+    def _views(text, groups):
+        """The values of on_tab_outputs: report, then each gallery's items and its keys."""
+        values = [text]
+        for name in ("references", "frames"):
+            items = groups.get(name) or []
+            values += [[(path, caption) for path, caption, _key in items] or None, [key for _path, _caption, key in items]]
+        return tuple(values)
+
+    def _details(self, key):
+        """What a task was asked to make, for the selected image."""
+        data, _run = self._current()
+        task = next((t for stage in (data or {}).get("stages", []) for t in stage["tasks"] if t["key"] == key), None)
+        if not task:
+            return key
+        lines = [f"{key}" + (f" - {task['label']}" if task.get("label") else "")]
+        if task.get("narration"):
+            lines.append(f"Narration: {' '.join(str(task['narration']).split())}")
+        pictures = storyboard.placeholders(task["params"])
+        if pictures:
+            lines.append("Pictures: " + ", ".join(pictures))
+        users = [t["key"] for stage in data["stages"] for t in stage["tasks"] if key in storyboard.placeholders(t["params"])]
+        if users:
+            lines.append(f"Used by: {', '.join(users[:12])}" + (f" and {len(users) - 12} more" if len(users) > 12 else ""))
+        if task["params"].get("prompt"):
+            lines += ["", str(task["params"]["prompt"])]
+        return "\n".join(lines)
 
     def _hold_gpu_while_running(self, state, process):
         """Keeps WanGP's own generations waiting until the run has ended."""
@@ -218,8 +271,8 @@ class ChainedQueueRunnerPlugin(WAN2GPPlugin):
         raise BundleError(f'"{key}" is not a task of the storyboard.')
 
     def on_tab_select(self, state: dict):
-        text, items, _active = self._report()
-        return text, items
+        text, groups, _active = self._report()
+        return self._views(text, groups)
 
     # ----------------------------------------------------------------------- UI
     def create_ui(self):
@@ -242,7 +295,7 @@ class ChainedQueueRunnerPlugin(WAN2GPPlugin):
             description = storyboard.describe(data, root, bool(ignore_pause))
             names, pause_at = storyboard.stages_to_run(data, root, bool(ignore_pause))
             if not names:
-                return description, gr.update()
+                return self._views(description, self._report()[1])
             # A run that pauses keeps the pod and uploads nothing: the user still has to come back and continue.
             effective_when_done = pod_control.KEEP if pause_at else when_done
             upload_to = ""
@@ -277,7 +330,7 @@ class ChainedQueueRunnerPlugin(WAN2GPPlugin):
             self._hold_gpu_while_running(state, process)
             note = f" It pauses after the {pause_at}, so the pod is kept and nothing is uploaded yet." if pause_at else ""
             gr.Info(f"Storyboard started: {' -> '.join(names)}.{note} You can close this page.")
-            return description + f"\n\nStarted.{note} This report refreshes by itself.", gr.update()
+            return self._views(description + f"\n\nStarted.{note} This report refreshes by itself.", self._report()[1])
 
         def upload_now(output_dir, destination):
             _data, run = self._current()
@@ -306,8 +359,8 @@ class ChainedQueueRunnerPlugin(WAN2GPPlugin):
                 except BundleError as error:
                     raise gr.Error(str(error))
             gr.Info(f"Set aside: {', '.join(moved) or 'nothing (no result found)'}. Press Start to make them again.")
-            text, items, _active = self._report()
-            return text, items
+            text, groups, _active = self._report()
+            return (*self._views(text, groups), "", "")
 
         def replace(key, image):
             if headless.is_active(self.work_dir):
@@ -321,24 +374,34 @@ class ChainedQueueRunnerPlugin(WAN2GPPlugin):
             except BundleError as error:
                 raise gr.Error(str(error))
             gr.Info(f"{key} replaced. The old image is kept in the replaced folder.")
-            text, items, _active = self._report()
-            return text, items
+            text, groups, _active = self._report()
+            return self._views(text, groups)
 
         def stop():
             gr.Info(headless.stop(self.work_dir))
 
         def refresh():
-            text, items, _active = self._report()
-            return text, items
+            text, groups, _active = self._report()
+            return self._views(text, groups)
 
-        def refresh_if_active(current_text):
-            text, items, active = self._report()
+        def pick(keys, selected, evt: gr.SelectData):
+            """Clicking an image shows what it was asked to show and adds it to (or takes it off) the list to make again."""
+            index = evt.index[0] if isinstance(evt.index, (list, tuple)) else evt.index
+            if not isinstance(index, int) or not 0 <= index < len(keys or []):
+                return gr.update(), gr.update(), gr.update()
+            key = keys[index]
+            chosen = [k for k in re.split(r"[\s,]+", selected or "") if k]
+            chosen = [k for k in chosen if k != key] if key in chosen else chosen + [key]
+            return " ".join(chosen), key, self._details(key)
+
+        def refresh_if_active(current_text, current_ref_keys, current_frame_keys):
+            text, groups, active = self._report()
             current_text = str(current_text or "")
             live = (current_text.startswith("RUNNING") or "Started." in current_text or "press Stop to keep it running" in current_text
                     or "Uploading the results" in current_text or "upload (RUNNING)" in current_text)
             if active or live or drive_upload.manual_upload_running(self.work_dir):
-                return text, items
-            return gr.update(), gr.update()
+                return self._views(text, groups)
+            return gr.update(), gr.update(), current_ref_keys, gr.update(), current_frame_keys
 
         with gr.Column():
             gr.Markdown(INTRO)
@@ -373,14 +436,23 @@ class ChainedQueueRunnerPlugin(WAN2GPPlugin):
                 start_btn = gr.Button("Start / Continue", variant="primary")
                 stop_btn = gr.Button("Stop", variant="stop")
                 refresh_btn = gr.Button("Refresh")
-            initial_text, initial_items, _active = self._report()
+            initial_text, initial_groups, _active = self._report()
+            initial = self._views(initial_text, initial_groups)
             report = gr.Textbox(label="Report", lines=16, interactive=False, value=initial_text)
 
             with gr.Accordion("Reference images", open=True):
-                gallery = gr.Gallery(label="Generated or supplied images, named by key", value=initial_items or None, columns=4,
-                                     height="auto", object_fit="contain")
+                ref_gallery = gr.Gallery(label="Generated or supplied images, named by key (click to select)", value=initial[1],
+                                         columns=4, height="auto", object_fit="contain")
+                ref_keys = gr.State(initial[2])
+            with gr.Accordion("First frames", open=True):
+                frame_gallery = gr.Gallery(label="The first frame of each clip, with its narration (click to select)", value=initial[3],
+                                           columns=4, height="auto", object_fit="contain")
+                frame_keys = gr.State(initial[4])
+            with gr.Group():
+                details = gr.Textbox(label="Selected image: what it was asked to show", lines=6, interactive=False,
+                                     placeholder="Click an image above.")
                 with gr.Row():
-                    regenerate_keys = gr.Textbox(label="Make these again (keys, e.g. char_C1 loc_L2)", scale=3)
+                    regenerate_keys = gr.Textbox(label="Make these again (click images, or type keys such as char_C1 frame_clip0004)", scale=3)
                     regenerate_dependents = gr.Checkbox(label="Also the later images of the same stage drawn from them", value=True, scale=1)
                     regenerate_btn = gr.Button("Set aside for regeneration", scale=1)
                 with gr.Row():
@@ -389,14 +461,17 @@ class ChainedQueueRunnerPlugin(WAN2GPPlugin):
                     replace_btn = gr.Button("Replace", scale=1)
             timer = gr.Timer(5)
 
-        self.on_tab_outputs = [report, gallery]
+        views = [report, ref_gallery, ref_keys, frame_gallery, frame_keys]
+        self.on_tab_outputs = views
 
         check_btn.click(fn=check, inputs=[upload, path, output_dir, ignore_pause], outputs=[report])
         start_btn.click(fn=start, inputs=[self.state, upload, path, output_dir, ignore_pause, when_done, upload_when_done, destination, upload_each],
-                        outputs=[report, gallery])
+                        outputs=views)
         upload_btn.click(fn=upload_now, inputs=[output_dir, destination], outputs=[report])
-        regenerate_btn.click(fn=regenerate, inputs=[regenerate_keys, regenerate_dependents], outputs=[report, gallery])
-        replace_btn.click(fn=replace, inputs=[replace_key, replace_image], outputs=[report, gallery])
+        regenerate_btn.click(fn=regenerate, inputs=[regenerate_keys, regenerate_dependents], outputs=[*views, regenerate_keys, details])
+        replace_btn.click(fn=replace, inputs=[replace_key, replace_image], outputs=views)
+        ref_gallery.select(fn=pick, inputs=[ref_keys, regenerate_keys], outputs=[regenerate_keys, replace_key, details])
+        frame_gallery.select(fn=pick, inputs=[frame_keys, regenerate_keys], outputs=[regenerate_keys, replace_key, details])
         stop_btn.click(fn=stop, queue=False)
-        refresh_btn.click(fn=refresh, outputs=[report, gallery])
-        timer.tick(fn=refresh_if_active, inputs=[report], outputs=[report, gallery], show_progress="hidden")
+        refresh_btn.click(fn=refresh, outputs=views)
+        timer.tick(fn=refresh_if_active, inputs=[report, ref_keys, frame_keys], outputs=views, show_progress="hidden")

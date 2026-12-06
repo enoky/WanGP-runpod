@@ -189,9 +189,12 @@ models of both stages have to be downloaded by WanGP the first time they are use
 
 **Checking the reference images.** If the storyboard asks to pause after the references (an option on
 SRT2VID's Export tab), the run stops once they are made. It keeps the pod running and uploads nothing.
-They appear under *Reference images*, named by key (`char_C1`, `loc_L2`...). To change one, either:
-- type its key under "Make these again" and press the button, or
-- give its key and upload your own image under "Replace the image of this key".
+They appear under *Reference images*, named by key (`char_C1`, `loc_L2`...); first frames have their own
+gallery, captioned with their clip's narration. Click an image to see what it was asked to show (narration,
+pictures, prompt and what uses it). To change images, either:
+- click each one you want made again (click again to take it off the list), or type their keys under
+  "Make these again", then press "Set aside for regeneration" once, or
+- give a key (clicking an image fills it in) and upload your own image under "Replace the image of this key".
 
 Then press **Start / Continue**: any reference set aside is made again (and the run pauses once more so you
 can check it), otherwise it goes on to the clips. Replaced images are kept in a `replaced` folder, never deleted.
