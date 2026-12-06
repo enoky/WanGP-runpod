@@ -3,6 +3,9 @@
 A storyboard bundle (written by SRT2VID's Export tab, format described in its docs/storyboard-format.md)
 is a zip holding storyboard.json: stages of WanGP tasks run in order, where a later task can name the
 result of an earlier one with a placeholder such as "@char_C1" in image_start, image_end or image_refs.
+Since version 2 a placeholder may also name a task listed before it in its own stage (each first frame
+is drawn from the previous one): such a stage runs in waves, each wave making the tasks whose results
+it needs exist.
 
 Every result is named after its task key ("<key>_seed<seed>.<ext>") in its stage's folder, so what is
 done is simply what is on disk: an interrupted run continues where it stopped.
@@ -16,7 +19,7 @@ import time
 import zipfile
 
 FORMAT = "srt2vid-storyboard"
-MAX_VERSION = 1
+MAX_VERSION = 2
 STORYBOARD_FILE = "storyboard.json"
 SUPPLIED_FOLDER = "references/"  # images in the zip that replace generated results
 PLACEHOLDER_PARAMS = ("image_start", "image_end", "image_refs")
@@ -83,7 +86,7 @@ def validate(data):
             if not isinstance(task.get("params"), dict) or not task["params"].get("model_type"):
                 raise BundleError(f'Task "{key}" has no params or no model_type.')
             keys[key] = name
-    # A placeholder may only name a task of an earlier stage.
+    # A placeholder may only name a task listed before it: in an earlier stage or earlier in its own stage.
     seen = set()
     for stage in stages:
         for task in stage["tasks"]:
@@ -91,8 +94,8 @@ def validate(data):
                 if ref not in keys:
                     raise BundleError(f'Task "{task["key"]}" uses "@{ref}", which is not a task of the storyboard.')
                 if ref not in seen:
-                    raise BundleError(f'Task "{task["key"]}" uses "@{ref}", which is not a task of an earlier stage.')
-        seen.update(task["key"] for task in stage["tasks"])
+                    raise BundleError(f'Task "{task["key"]}" uses "@{ref}", which is not a task listed before it.')
+            seen.add(task["key"])
     pause_after = data.get("pause_after", [])
     if not isinstance(pause_after, list) or any(p not in names for p in pause_after):
         raise BundleError('"pause_after" must list stage names of the storyboard.')
@@ -207,6 +210,19 @@ def add_supplied(bundle_path, storyboard, output_root):
     return added
 
 
+def dependents(storyboard, key):
+    """The keys of the tasks of key's own stage that use its result, directly or through one another, in order."""
+    for stage in storyboard["stages"]:
+        if any(task["key"] == key for task in stage["tasks"]):
+            found, using = [], {key}
+            for task in stage["tasks"]:
+                if task["key"] not in using and using.intersection(placeholders(task["params"])):
+                    using.add(task["key"])
+                    found.append(task["key"])
+            return found
+    return []
+
+
 def set_aside(key, folder):
     """Moves every result of `key` into folder/replaced, so that the next run generates it again. Returns how many."""
     pattern, moved = result_pattern(key), 0
@@ -257,23 +273,34 @@ def stages_to_run(storyboard, output_root, ignore_pause=False):
     return names, pause_at
 
 
-def stage_jobs(storyboard, stage_name, output_root):
-    """Returns (WanGP jobs for the tasks of the stage that have no result yet, [(key, missing keys)] of tasks
-    skipped because an earlier result they need is missing)."""
+def stage_jobs(storyboard, stage_name, output_root, failed=()):
+    """Returns (WanGP jobs for the tasks of the stage that have no result yet and can run now,
+    [(key, missing keys)] of tasks skipped because a result they need is missing,
+    [keys] of tasks waiting for a task listed before them in the same stage, to be run in a later wave).
+
+    `failed` are tasks of the stage already tried in this run without a result: they are not run again,
+    and the tasks that need them are skipped."""
     results = all_results(storyboard, output_root)
     stage = next(s for s in storyboard["stages"] if s["name"] == stage_name)
-    jobs, blocked = [], []
+    jobs, blocked, waiting = [], [], []
+    pending = set()  # tasks of this stage that will have a result later in this run: run now or waiting
     for task in stage["tasks"]:
-        if task["key"] in results:
+        key = task["key"]
+        if key in results or key in failed:
             continue
         params, missing = resolve(task["params"], results)
         if missing:
-            blocked.append((task["key"], missing))
+            if all(m in pending for m in missing):
+                waiting.append(key)
+                pending.add(key)
+            else:
+                blocked.append((key, missing))
             continue
+        pending.add(key)
         params = {name: value for name, value in params.items() if name != "state"}
         params["output_filename"] = task["key"] + "_seed{seed}"
         jobs.append(params)
-    return jobs, blocked
+    return jobs, blocked, waiting
 
 
 def counts(storyboard, output_root):

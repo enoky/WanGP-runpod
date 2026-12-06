@@ -2,7 +2,7 @@
 
 A storyboard (written by SRT2VID's Export tab) holds stages of WanGP tasks: typically one reference
 image per recurring character and location, then every video clip, made by a reference-to-video
-model that is given those images. Before each stage, the "@key" placeholders of its tasks are filled
+model that is given those images (optionally after a first frame per clip, drawn from them). Before each stage, the "@key" placeholders of its tasks are filled
 with the results of the earlier stages. The whole chain runs in a separate WanGP process, so the
 browser can be closed; this tab starts it, shows its progress, lets you check or replace the reference
 images, and can stop it.
@@ -41,7 +41,10 @@ While it runs, the Media Generator has to wait for the GPU.
 
 Results are named after their task and remembered: if the run is interrupted, press **Start** again (with the same file or
 none) and it continues with what is missing. If the storyboard asks to pause after the references, the run stops there:
-check them under *Reference images*, regenerate or replace any you do not like, then press **Start** to make the clips."""
+check them under *Reference images*, regenerate or replace any you do not like, then press **Start** to make the clips.
+
+When each first frame is drawn from the previous frame of its scene, the frames are made in waves (the first frame of every
+scene, then the second...), and setting a frame aside also sets aside the later frames drawn from it, unless you untick that."""
 
 
 class ChainedQueueRunnerPlugin(WAN2GPPlugin):
@@ -145,7 +148,8 @@ class ChainedQueueRunnerPlugin(WAN2GPPlugin):
         if phase == "running" and active:
             elapsed = headless.duration(time.time() - (status.get("started") or time.time()))
             stage = chain.get("stage")
-            head = f"RUNNING for {elapsed}" + (f", stage {stage}" if stage else "") + f" - {progress}."
+            wave = f" (wave {chain['wave']})" if stage and (chain.get("wave") or 1) > 1 else ""
+            head = f"RUNNING for {elapsed}" + (f", stage {stage}{wave}" if stage else "") + f" - {progress}."
         elif phase == "uploading" and active:
             head = f"FINISHED: {progress}. Uploading the results to Google Drive (progress in the log lines below)..."
         elif phase == "countdown" and active:
@@ -284,12 +288,16 @@ class ChainedQueueRunnerPlugin(WAN2GPPlugin):
             gr.Info(drive_upload.start_manual_upload(source, target, self.work_dir))
             return self._report()[0]
 
-        def regenerate(keys_text):
+        def regenerate(keys_text, with_dependents):
             if headless.is_active(self.work_dir):
                 raise gr.Error("Stop the running storyboard first.")
             keys = [key for key in re.split(r"[\s,]+", keys_text or "") if key]
             if not keys:
                 raise gr.Error("Type the keys of the images to make again, e.g. char_C1 loc_L2 (shown under each image).")
+            data, _run = self._current()
+            if with_dependents and data:
+                for key in list(keys):
+                    keys += [k for k in storyboard.dependents(data, key) if k not in keys]
             moved = []
             for key in keys:
                 try:
@@ -373,6 +381,7 @@ class ChainedQueueRunnerPlugin(WAN2GPPlugin):
                                      height="auto", object_fit="contain")
                 with gr.Row():
                     regenerate_keys = gr.Textbox(label="Make these again (keys, e.g. char_C1 loc_L2)", scale=3)
+                    regenerate_dependents = gr.Checkbox(label="Also the later images of the same stage drawn from them", value=True, scale=1)
                     regenerate_btn = gr.Button("Set aside for regeneration", scale=1)
                 with gr.Row():
                     replace_key = gr.Textbox(label="Replace the image of this key", placeholder="char_C1", scale=1)
@@ -386,7 +395,7 @@ class ChainedQueueRunnerPlugin(WAN2GPPlugin):
         start_btn.click(fn=start, inputs=[self.state, upload, path, output_dir, ignore_pause, when_done, upload_when_done, destination, upload_each],
                         outputs=[report, gallery])
         upload_btn.click(fn=upload_now, inputs=[output_dir, destination], outputs=[report])
-        regenerate_btn.click(fn=regenerate, inputs=[regenerate_keys], outputs=[report, gallery])
+        regenerate_btn.click(fn=regenerate, inputs=[regenerate_keys, regenerate_dependents], outputs=[report, gallery])
         replace_btn.click(fn=replace, inputs=[replace_key, replace_image], outputs=[report, gallery])
         stop_btn.click(fn=stop, queue=False)
         refresh_btn.click(fn=refresh, outputs=[report, gallery])

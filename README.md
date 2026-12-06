@@ -197,6 +197,12 @@ Then press **Start / Continue**: any reference set aside is made again (and the 
 can check it), otherwise it goes on to the clips. Replaced images are kept in a `replaced` folder, never deleted.
 "Do not pause after the reference images" under Options runs straight through.
 
+**First frames.** A storyboard can draw a first frame for each clip before the clips (a `frames` stage,
+with its own pause), and each frame from the previous frame of its scene, so clothes, props and light
+carry over. Such a stage runs in waves: the first frame of every scene, then the second, and so on, one
+WanGP run per wave. Setting a frame aside also sets aside the later frames drawn from it (untick "Also the
+later images..." to keep them).
+
 **Where results go.** Into a folder named after the storyboard file inside the output folder, with one
 subfolder per stage: `outputs/my_video_storyboard/references/char_C1_seed123.png`,
 `.../video/clip0001_seed456.mp4`. Clip numbers match the `queue_id` column of the bundle's `manifest.csv`,

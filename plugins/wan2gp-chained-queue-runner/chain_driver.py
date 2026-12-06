@@ -7,7 +7,9 @@ results and can shut the pod down afterwards):
                            [--python EXE] -- [WANGP OPTIONS...]
 
 Before each stage it fills the "@key" placeholders with the results of the earlier stages, writes the
-stage's job list and runs "wgp.py --process" on it. Its output goes to stdout, which the runner logs.
+stage's job list and runs "wgp.py --process" on it. A stage whose tasks need results of the same stage
+(each first frame drawn from the previous one) runs in waves: after each WanGP run the tasks whose
+results now exist are run next, until nothing is left that can run. Its output goes to stdout, which the runner logs.
 Standard library only.
 """
 import argparse
@@ -78,31 +80,42 @@ def main():
     for name in names:
         if stop["requested"]:
             break
-        jobs, blocked = storyboard.stage_jobs(data, name, output_root)
-        for key, missing in blocked:
-            say(f'Skipping {key}: no result for {", ".join("@" + m for m in missing)}.')
-        blocked_all[name] = {key: missing for key, missing in blocked}
-        write_chain(work_dir, stage=name, blocked=blocked_all)
-        if not jobs:
-            say(f'Stage "{name}": nothing to generate.')
-            continue
         folder = storyboard.stage_dir(output_root, name)
-        os.makedirs(folder, exist_ok=True)
-        jobs_file = os.path.join(work_dir, f"stage_{name}.json")
-        with open(jobs_file, "w", encoding="utf-8") as writer:
-            json.dump(jobs, writer, indent=1)
-        say(f'Stage "{name}": {len(jobs)} task(s), results in {folder}')
-        command = [args.python, args.wgp, "--process", jobs_file, "--output-dir", folder, *wangp_args]
-        try:
-            stop["child"] = subprocess.Popen(command, stdin=subprocess.DEVNULL)
-        except OSError as error:
-            say(f"Could not start WanGP: {error}")
-            return 1
-        returncode = stop["child"].wait()
-        stop["child"] = None
-        write_chain(work_dir, returncodes={**_read_returncodes(work_dir), name: returncode})
-        say(f'Stage "{name}" finished with exit code {returncode}.')
-        worst = worst or returncode
+        tried, wave = set(), 0
+        while not stop["requested"]:
+            failed = tried - set(storyboard.all_results(data, output_root))
+            jobs, blocked, waiting = storyboard.stage_jobs(data, name, output_root, failed)
+            if not jobs:
+                for key in sorted(failed):
+                    say(f"No result for {key}: WanGP did not make it (see the log above).")
+                for key, missing in blocked:
+                    say(f'Skipping {key}: no result for {", ".join("@" + m for m in missing)}.')
+                blocked_all[name] = {key: missing for key, missing in blocked}
+                write_chain(work_dir, stage=name, blocked=blocked_all)
+                if not wave:
+                    say(f'Stage "{name}": nothing to generate.')
+                break
+            wave += 1
+            tried.update(job["output_filename"].rsplit("_seed", 1)[0] for job in jobs)
+            write_chain(work_dir, stage=name, wave=wave, blocked=blocked_all)
+            os.makedirs(folder, exist_ok=True)
+            jobs_file = os.path.join(work_dir, f"stage_{name}.json")
+            with open(jobs_file, "w", encoding="utf-8") as writer:
+                json.dump(jobs, writer, indent=1)
+            later = f", {len(waiting)} more waiting for them" if waiting else ""
+            say(f'Stage "{name}"' + (f", wave {wave}" if wave > 1 or waiting else "") +
+                f": {len(jobs)} task(s){later}, results in {folder}")
+            command = [args.python, args.wgp, "--process", jobs_file, "--output-dir", folder, *wangp_args]
+            try:
+                stop["child"] = subprocess.Popen(command, stdin=subprocess.DEVNULL)
+            except OSError as error:
+                say(f"Could not start WanGP: {error}")
+                return 1
+            returncode = stop["child"].wait()
+            stop["child"] = None
+            write_chain(work_dir, returncodes={**_read_returncodes(work_dir), name: returncode})
+            say(f'Stage "{name}"' + (f", wave {wave}," if wave > 1 or waiting else "") + f" finished with exit code {returncode}.")
+            worst = worst or returncode
     write_chain(work_dir, stage=None, finished=time.time(), stopped=stop["requested"])
     return worst
 
